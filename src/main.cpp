@@ -1,4 +1,4 @@
-// Milestone 7: BLE. Weight, peak and status notify; commands accepted over BLE
+// Milestone 8: sleep and wake, on top of BLE. Weight, peak and status notify; commands accepted over BLE
 // and over serial.
 //
 // Serial commands (115200, newline-terminated):
@@ -8,8 +8,8 @@
 //   r          reset peak
 //   p          print stored calibration
 //
-// Sleep (long press, CMD_SLEEP) is not wired up yet: milestone 8. The only
-// path into deep sleep for now is the low-battery cutoff.
+// Off is deep sleep: hold the button 2 s and release, or CMD_SLEEP, or the
+// low-battery cutoff. A button press wakes it.
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <Preferences.h>
@@ -46,6 +46,9 @@ static NimBLECharacteristic *chrWeight, *chrPeak, *chrStatus, *chrBattery;
 static volatile uint8_t pendingOp = 0;
 static volatile float pendingKg = 0;
 
+static bool longHeld = false;      // button held past the long-press time
+static bool swallowPress = false;  // button was down at boot: ignore that press
+
 static bool bleConnected() { return bleServer && bleServer->getConnectedCount() > 0; }
 
 // ---------------------------------------------------------------- battery
@@ -63,7 +66,9 @@ static uint8_t batteryPercent() {
 }
 
 static void sleepNow() {
+  Serial.println("going to deep sleep; press the button to wake");
   Serial.flush();
+  if (bleServer) NimBLEDevice::deinit(true);  // drops any connection, radio off
   digitalWrite(PIN_LED, LOW);
   hx.powerDown();                       // SCK high: HX711 and bridge excitation off
   rtc_gpio_hold_en((gpio_num_t)PIN_HX_SCK);
@@ -181,7 +186,7 @@ static void runCommand(uint8_t op, float kg) {
       }
       break;
     case CMD_SLEEP:
-      Serial.println("sleep requested (comes at milestone 8)");
+      sleepNow();
       break;
     default:
       Serial.printf("unknown command 0x%02x\n", op);
@@ -265,6 +270,9 @@ static void pollSerial() {
   }
 }
 
+// Short press: tare. Held for LONG_PRESS_MS: the LED flickers to show the hold
+// has registered, and the unit sleeps when the button is released (sleeping
+// while it is still held would wake it straight away).
 static void pollButton(uint32_t now) {
   static bool rawLast = true, stable = true;
   static uint32_t rawChangedAt = 0, pressedAt = 0;
@@ -277,13 +285,17 @@ static void pollButton(uint32_t now) {
     stable = raw;
     if (!stable) {
       pressedAt = now;
-    } else if (now - pressedAt < LONG_PRESS_MS) {
+    } else if (swallowPress) {
+      swallowPress = false;  // this was the press that woke us
+    } else if (longHeld) {
+      Serial.println("button: long press -> sleep");
+      sleepNow();
+    } else {
       Serial.println("button: short press -> tare");
       runCommand(CMD_TARE, 0);
-    } else {
-      Serial.println("button: long press (sleep comes at milestone 8)");
     }
   }
+  longHeld = !stable && !swallowPress && now - pressedAt >= LONG_PRESS_MS;
 }
 
 // ------------------------------------------------------------------- scale
@@ -374,6 +386,7 @@ static void pollScale() {
 // --------------------------------------------------------------------- LED
 
 static bool ledPattern(uint32_t now) {
+  if (longHeld) return (now % 100) < 50;                            // flicker: release to sleep
   if (capture != CAP_NONE) return (now % 100) < 50;                 // flicker: capturing
   if (statusFlags & STATUS_LOW_BATTERY) {                           // triple blink every 3 s
     uint32_t t = now % 3000;
@@ -394,9 +407,12 @@ void setup() {
 
   hx.begin(PIN_HX_DOUT, PIN_HX_SCK);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  delay(5);
+  swallowPress = digitalRead(PIN_BUTTON) == LOW;
 
   Serial.println();
-  Serial.println("CraneScale M7: BLE");
+  Serial.printf("CraneScale M8: sleep and wake (%s)\n",
+                esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 ? "woken by button" : "cold start");
   checkBattery();  // before the radio starts; sleeps straight away on a flat cell
   Serial.printf("battery %lu mV\n", (unsigned long)batteryMv);
   loadCal();

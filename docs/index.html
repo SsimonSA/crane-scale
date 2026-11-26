@@ -69,6 +69,10 @@
     <button id="btnPeak" disabled>Reset peak</button>
   </div>
 
+  <div class="row">
+    <button id="btnSleep" disabled>Turn scale off</button>
+  </div>
+
   <details class="panel">
     <summary>Calibration</summary>
     <p class="hint">1. Hang the scale with its rigging and an empty hook, wait for "Stable", then capture zero.</p>
@@ -94,7 +98,7 @@ const CMD = { tare: 1, resetPeak: 2, calZero: 3, calSpan: 4, sleep: 5 };
 const ST = { stable: 1, overload: 2, lowBattery: 4, calibrated: 8 };
 
 const $ = id => document.getElementById(id);
-const actionButtons = ['btnTare', 'btnPeak', 'btnZero', 'btnSpan'].map($);
+const actionButtons = ['btnTare', 'btnPeak', 'btnSleep', 'btnZero', 'btnSpan'].map($);
 let device = null, cmdChar = null, wantConnected = false, wakeLock = null;
 
 function say(text) { $('msg').textContent = text; }
@@ -204,6 +208,12 @@ document.addEventListener('visibilitychange', () => {
 $('btnConnect').onclick = () => (device && device.gatt.connected) ? disconnect() : connect();
 $('btnTare').onclick = () => send(CMD.tare);
 $('btnPeak').onclick = () => send(CMD.resetPeak);
+$('btnSleep').onclick = async () => {
+  if (!confirm('Turn the scale off? Press its button to turn it back on.')) return;
+  wantConnected = false;  // do not try to reconnect to a sleeping scale
+  await send(CMD.sleep);
+  say('Scale is off. Press its button to wake it.');
+};
 $('btnZero').onclick = () => {
   if (confirm('Capture zero now? The hook must be empty. This replaces the stored zero.')) {
     send(CMD.calZero); say('Zero captured.');
