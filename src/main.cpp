@@ -46,7 +46,14 @@ static NimBLECharacteristic *chrWeight, *chrPeak, *chrStatus, *chrBattery;
 static volatile uint8_t pendingOp = 0;
 static volatile float pendingKg = 0;
 
-static bool longHeld = false;      // button held past the long-press time
+// Auto-sleep bookkeeping.
+static uint32_t autoSleepMs = AUTO_SLEEP_MS;  // `a <seconds>` overrides until reboot
+static uint32_t lastActivityMs = 0;
+static float activityRefKg = 0;
+static volatile bool bleActivity = false;     // set on the NimBLE task
+static void touchActivity() { lastActivityMs = millis(); }
+
+static bool longHeld = false;     // button held past the long-press time
 static bool swallowPress = false;  // button was down at boot: ignore that press
 
 static bool bleConnected() { return bleServer && bleServer->getConnectedCount() > 0; }
@@ -165,6 +172,7 @@ static void finishCapture(float mean) {
 }
 
 static void runCommand(uint8_t op, float kg) {
+  touchActivity();
   switch (op) {
     case CMD_TARE:
       startCapture(CAP_TARE, TARE_SAMPLES);
@@ -196,7 +204,10 @@ static void runCommand(uint8_t op, float kg) {
 // ------------------------------------------------------------------- BLE
 
 class ServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer *) override { Serial.println("BLE: connected"); }
+  void onConnect(NimBLEServer *) override {
+    bleActivity = true;
+    Serial.println("BLE: connected");
+  }
   void onDisconnect(NimBLEServer *) override {
     Serial.println("BLE: disconnected");
     NimBLEDevice::startAdvertising();
@@ -249,7 +260,14 @@ static void handleSerialLine(char *line) {
     case 't': runCommand(CMD_TARE, 0); break;
     case 'r': runCommand(CMD_RESET_PEAK, 0); break;
     case 'p': printCal(); break;
-    default: Serial.println("commands: z | c <kg> | t | r | p");
+    case 'a': {  // test aid: auto-sleep timeout in seconds, until reboot
+      long s = atol(line + 1);
+      if (s > 0) autoSleepMs = (uint32_t)s * 1000UL;
+      touchActivity();
+      Serial.printf("auto-sleep after %lu s idle\n", (unsigned long)(autoSleepMs / 1000));
+      break;
+    }
+    default: Serial.println("commands: z | c <kg> | t | r | p | a <s>");
   }
 }
 
@@ -283,6 +301,7 @@ static void pollButton(uint32_t now) {
   }
   if (raw != stable && now - rawChangedAt >= DEBOUNCE_MS) {
     stable = raw;
+    touchActivity();
     if (!stable) {
       pressedAt = now;
     } else if (swallowPress) {
@@ -313,6 +332,11 @@ static void publish(float raw) {
 
   float kg = (raw - zeroOffset - tareCounts) / countsPerKg;
   float grossKg = (raw - zeroOffset) / countsPerKg;
+
+  if (fabsf(grossKg - activityRefKg) > AUTO_SLEEP_DELTA_KG) {
+    activityRefKg = grossKg;
+    touchActivity();
+  }
 
   window[wi] = kg;
   wi = (wi + 1) % STABLE_BLOCKS;
@@ -419,7 +443,8 @@ void setup() {
   printCal();
   setupBle();
   Serial.println("BLE: advertising as " BLE_DEVICE_NAME);
-  Serial.println("commands: z | c <kg> | t | r | p");
+  Serial.println("commands: z | c <kg> | t | r | p | a <s>");
+  touchActivity();
 }
 
 void loop() {
@@ -440,6 +465,15 @@ void loop() {
   if (now - lastBattery >= VBAT_CHECK_MS) {
     lastBattery = now;
     checkBattery();
+  }
+
+  if (bleActivity) {
+    bleActivity = false;
+    touchActivity();
+  }
+  if (millis() - lastActivityMs >= autoSleepMs) {
+    Serial.printf("idle for %lu s -> auto-sleep\n", (unsigned long)(autoSleepMs / 1000));
+    sleepNow();
   }
 
   digitalWrite(PIN_LED, ledPattern(now));

@@ -39,4 +39,4 @@ Standard Battery Service (`0x180F`), Battery Level (`0x2A19`), percent.
 
 ## Serial commands
 
-115200 baud, newline-terminated: `z` capture zero, `c <kg>` capture span, `t` tare, `r` reset peak, `p` print calibration.
+115200 baud, newline-terminated: `z` capture zero, `c <kg>` capture span, `t` tare, `r` reset peak, `p` print calibration, `a <seconds>` set the auto-sleep timeout until reboot (test aid; default 30 minutes).

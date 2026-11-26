@@ -26,6 +26,12 @@ static const int CAL_SAMPLES = 180;       // about 2 s at 90 SPS
 static const float DEFAULT_COUNTS_PER_KG = 14245.0f;
 static const float MIN_CAL_DELTA_COUNTS = 2000.0f;
 
+// Auto-sleep: no button press, no command, no new BLE connection and no load
+// change of more than AUTO_SLEEP_DELTA_KG for this long. An idle BLE
+// connection does not keep it awake.
+static const uint32_t AUTO_SLEEP_MS = 30UL * 60UL * 1000UL;
+static const float AUTO_SLEEP_DELTA_KG = 0.2f;
+
 static const float OVERLOAD_KG = 300.0f;  // on gross load (ignores tare)
 static const int STABLE_BLOCKS = 10;      // about 0.9 s of published readings
 static const float STABLE_RANGE_KG = 0.05f;
