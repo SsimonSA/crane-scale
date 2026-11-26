@@ -15,6 +15,7 @@
 #include <Preferences.h>
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <sys/time.h>
 #include "ble_uuids.h"
 #include "config.h"
 #include "hx711.h"
@@ -72,10 +73,58 @@ static uint8_t batteryPercent() {
   return (uint8_t)((batteryMv - VBAT_CUTOFF_MV) * 100 / (VBAT_FULL_MV - VBAT_CUTOFF_MV));
 }
 
-static void sleepNow() {
-  Serial.println("going to deep sleep; press the button to wake");
+// Sleep record: battery voltage going into sleep is kept in RTC memory (which
+// survives deep sleep), compared with the voltage at wake, and the pair is
+// stored in NVS so the `b` command can show it later.
+enum SleepReason : uint8_t { SLEEP_NONE, SLEEP_BUTTON, SLEEP_PHONE, SLEEP_IDLE, SLEEP_LOW_BATTERY };
+static const char *const SLEEP_REASON_NAME[] = {"none", "button", "phone", "idle", "low battery"};
+RTC_DATA_ATTR static uint32_t rtcSleepMv = 0;
+RTC_DATA_ATTR static int64_t rtcSleepAtUs = 0;
+RTC_DATA_ATTR static uint8_t rtcSleepReason = SLEEP_NONE;
+
+static int64_t rtcNowUs() {  // keeps counting through deep sleep
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  return (int64_t)tv.tv_sec * 1000000LL + tv.tv_usec;
+}
+
+static void printSleepRecord() {
+  prefs.begin("sleep", true);
+  if (!prefs.isKey("before")) {
+    Serial.println("sleep record: none yet");
+  } else {
+    uint32_t before = prefs.getUInt("before", 0), after = prefs.getUInt("after", 0);
+    Serial.printf("sleep record: %lu min asleep (%s), battery %lu mV before, %lu mV after, change %ld mV\n",
+                  (unsigned long)prefs.getUInt("minutes", 0), SLEEP_REASON_NAME[prefs.getUChar("why", 0)],
+                  (unsigned long)before, (unsigned long)after, (long)after - (long)before);
+  }
+  prefs.end();
+}
+
+// Call at boot, after the first battery reading.
+static void recordWake() {
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 && rtcSleepReason != SLEEP_NONE) {
+    prefs.begin("sleep", false);
+    prefs.putUInt("before", rtcSleepMv);
+    prefs.putUInt("after", batteryMv);
+    prefs.putUInt("minutes", (uint32_t)((rtcNowUs() - rtcSleepAtUs) / 60000000LL));
+    prefs.putUChar("why", rtcSleepReason);
+    prefs.end();
+  }
+  rtcSleepReason = SLEEP_NONE;
+  printSleepRecord();
+}
+
+static void sleepNow(SleepReason why) {
+  Serial.printf("going to deep sleep (%s); press the button to wake\n", SLEEP_REASON_NAME[why]);
   Serial.flush();
   if (bleServer) NimBLEDevice::deinit(true);  // drops any connection, radio off
+  delay(50);
+  rtcSleepMv = readBatteryMv();               // radio off, same conditions as the wake reading
+  rtcSleepAtUs = rtcNowUs();
+  rtcSleepReason = why;
+  Serial.printf("battery going into sleep: %lu mV\n", (unsigned long)rtcSleepMv);
+  Serial.flush();
   digitalWrite(PIN_LED, LOW);
   hx.powerDown();                       // SCK high: HX711 and bridge excitation off
   rtc_gpio_hold_en((gpio_num_t)PIN_HX_SCK);
@@ -89,7 +138,7 @@ static void checkBattery() {
   batteryMv = readBatteryMv();
   if (batteryMv < VBAT_CUTOFF_MV) {
     Serial.printf("battery %lu mV below cutoff, sleeping\n", (unsigned long)batteryMv);
-    sleepNow();
+    sleepNow(SLEEP_LOW_BATTERY);
   }
   if (chrBattery) {
     uint8_t pct = batteryPercent();
@@ -194,7 +243,7 @@ static void runCommand(uint8_t op, float kg) {
       }
       break;
     case CMD_SLEEP:
-      sleepNow();
+      sleepNow(SLEEP_PHONE);
       break;
     default:
       Serial.printf("unknown command 0x%02x\n", op);
@@ -260,6 +309,10 @@ static void handleSerialLine(char *line) {
     case 't': runCommand(CMD_TARE, 0); break;
     case 'r': runCommand(CMD_RESET_PEAK, 0); break;
     case 'p': printCal(); break;
+    case 'b':
+      Serial.printf("battery now %lu mV\n", (unsigned long)readBatteryMv());
+      printSleepRecord();
+      break;
     case 'a': {  // test aid: auto-sleep timeout in seconds, until reboot
       long s = atol(line + 1);
       if (s > 0) autoSleepMs = (uint32_t)s * 1000UL;
@@ -308,7 +361,7 @@ static void pollButton(uint32_t now) {
       swallowPress = false;  // this was the press that woke us
     } else if (longHeld) {
       Serial.println("button: long press -> sleep");
-      sleepNow();
+      sleepNow(SLEEP_BUTTON);
     } else {
       Serial.println("button: short press -> tare");
       runCommand(CMD_TARE, 0);
@@ -439,6 +492,7 @@ void setup() {
                 esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 ? "woken by button" : "cold start");
   checkBattery();  // before the radio starts; sleeps straight away on a flat cell
   Serial.printf("battery %lu mV\n", (unsigned long)batteryMv);
+  recordWake();
   loadCal();
   printCal();
   setupBle();
@@ -473,7 +527,7 @@ void loop() {
   }
   if (millis() - lastActivityMs >= autoSleepMs) {
     Serial.printf("idle for %lu s -> auto-sleep\n", (unsigned long)(autoSleepMs / 1000));
-    sleepNow();
+    sleepNow(SLEEP_IDLE);
   }
 
   digitalWrite(PIN_LED, ledPattern(now));
