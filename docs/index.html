@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="theme-color" content="#101418">
+<title>Crane Scale</title>
+<style>
+  :root { --bg:#101418; --panel:#1a2027; --line:#2c3540; --text:#eef2f5; --dim:#8b98a5;
+          --accent:#3ea6ff; --good:#3ecf8e; --warn:#ffb020; --bad:#ff5c5c; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font-family:system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:flex; flex-direction:column; padding:14px; gap:12px; max-width:560px; margin:0 auto; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  #link { font-size:14px; color:var(--dim); }
+  #link.on { color:var(--good); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  #readout { text-align:center; padding:26px 8px 18px; }
+  #weight { font-size:23vw; line-height:1; font-weight:700; font-variant-numeric:tabular-nums;
+            letter-spacing:-0.02em; }
+  @media (min-width:560px) { #weight { font-size:128px; } }
+  #unit { font-size:22px; color:var(--dim); margin-top:6px; }
+  #chips { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:14px; min-height:28px; }
+  .chip { font-size:13px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); color:var(--dim); }
+  .chip.good { color:var(--good); border-color:var(--good); }
+  .chip.warn { color:var(--warn); border-color:var(--warn); }
+  .chip.bad  { color:#fff; background:var(--bad); border-color:var(--bad); font-weight:600; }
+  .row { display:flex; gap:12px; }
+  .stat { flex:1; }
+  .stat .label { font-size:13px; color:var(--dim); }
+  .stat .value { font-size:26px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+  button { font:inherit; font-size:18px; font-weight:600; color:var(--text); background:#26303b;
+           border:1px solid var(--line); border-radius:12px; padding:16px 10px; flex:1; min-height:58px; }
+  button:active { background:#34414f; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#04121f; }
+  button:disabled { opacity:.4; }
+  details summary { font-size:15px; color:var(--dim); padding:4px 0; }
+  details .row { margin-top:12px; }
+  input { font:inherit; font-size:18px; color:var(--text); background:var(--bg); border:1px solid var(--line);
+          border-radius:12px; padding:14px; width:100%; min-width:0; flex:1; }
+  .hint { font-size:13px; color:var(--dim); margin:10px 0 0; line-height:1.4; }
+  #msg { font-size:14px; color:var(--dim); text-align:center; min-height:20px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Crane Scale</h1>
+    <span id="link">Not connected</span>
+  </header>
+
+  <div class="panel" id="readout">
+    <div id="weight">--.--</div>
+    <div id="unit">kg</div>
+    <div id="chips"></div>
+  </div>
+
+  <div class="panel row">
+    <div class="stat"><div class="label">Peak</div><div class="value" id="peak">--</div></div>
+    <div class="stat"><div class="label">Battery</div><div class="value" id="battery">--</div></div>
+  </div>
+
+  <div class="row">
+    <button id="btnConnect" class="primary">Connect</button>
+  </div>
+  <div class="row">
+    <button id="btnTare" disabled>Tare</button>
+    <button id="btnPeak" disabled>Reset peak</button>
+  </div>
+
+  <details class="panel">
+    <summary>Calibration</summary>
+    <p class="hint">1. Hang the scale with its rigging and an empty hook, wait for "Stable", then capture zero.</p>
+    <div class="row"><button id="btnZero" disabled>Capture zero</button></div>
+    <p class="hint">2. Hang a known weight, wait for "Stable", enter its value and capture.</p>
+    <div class="row">
+      <input id="calKg" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Known weight, kg">
+      <button id="btnSpan" disabled>Capture weight</button>
+    </div>
+  </details>
+
+  <div id="msg"></div>
+
+<script>
+const UUID = {
+  service: 'c5a10001-7d3b-4c0e-9f5a-1b2e3d4c5f60',
+  weight:  'c5a10002-7d3b-4c0e-9f5a-1b2e3d4c5f60',
+  peak:    'c5a10003-7d3b-4c0e-9f5a-1b2e3d4c5f60',
+  command: 'c5a10004-7d3b-4c0e-9f5a-1b2e3d4c5f60',
+  status:  'c5a10005-7d3b-4c0e-9f5a-1b2e3d4c5f60',
+};
+const CMD = { tare: 1, resetPeak: 2, calZero: 3, calSpan: 4, sleep: 5 };
+const ST = { stable: 1, overload: 2, lowBattery: 4, calibrated: 8 };
+
+const $ = id => document.getElementById(id);
+const actionButtons = ['btnTare', 'btnPeak', 'btnZero', 'btnSpan'].map($);
+let device = null, cmdChar = null, wantConnected = false, wakeLock = null;
+
+function say(text) { $('msg').textContent = text; }
+
+function setConnected(on) {
+  $('link').textContent = on ? 'Connected' : 'Not connected';
+  $('link').classList.toggle('on', on);
+  $('btnConnect').textContent = on ? 'Disconnect' : 'Connect';
+  $('btnConnect').classList.toggle('primary', !on);
+  actionButtons.forEach(b => b.disabled = !on);
+  if (!on) { $('weight').textContent = '--.--'; $('chips').innerHTML = ''; }
+}
+
+function showWeight(kg) {
+  // Avoid a flickering "-0.00".
+  const v = Math.abs(kg) < 0.005 ? 0 : kg;
+  $('weight').textContent = v.toFixed(2);
+}
+
+function showStatus(flags) {
+  const chips = [];
+  if (flags & ST.overload) chips.push(['OVERLOAD', 'bad']);
+  chips.push(flags & ST.stable ? ['Stable', 'good'] : ['Settling', '']);
+  if (!(flags & ST.calibrated)) chips.push(['Not calibrated', 'warn']);
+  if (flags & ST.lowBattery) chips.push(['Battery low', 'warn']);
+  $('chips').innerHTML = chips.map(([t, c]) => `<span class="chip ${c}">${t}</span>`).join('');
+}
+
+async function subscribe(service, uuid, handler) {
+  const ch = await service.getCharacteristic(uuid);
+  ch.addEventListener('characteristicvaluechanged', e => handler(e.target.value));
+  await ch.startNotifications();
+  try { handler(await ch.readValue()); } catch (e) { /* notify-only is fine */ }
+  return ch;
+}
+
+async function openLink() {
+  say('Connecting...');
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(UUID.service);
+  cmdChar = await svc.getCharacteristic(UUID.command);
+  await subscribe(svc, UUID.weight, v => showWeight(v.getFloat32(0, true)));
+  await subscribe(svc, UUID.peak, v => $('peak').textContent = v.getFloat32(0, true).toFixed(2) + ' kg');
+  await subscribe(svc, UUID.status, v => showStatus(v.getUint8(0)));
+  try {
+    const bat = await server.getPrimaryService('battery_service');
+    await subscribe(bat, 'battery_level', v => $('battery').textContent = v.getUint8(0) + '%');
+  } catch (e) { $('battery').textContent = '--'; }
+  setConnected(true);
+  say('');
+  requestWakeLock();
+}
+
+async function reconnect() {
+  // The scale dropped out (range, sleep, reset). Keep trying while the user wants a link.
+  for (let attempt = 1; wantConnected && attempt <= 20; attempt++) {
+    say(`Connection lost. Reconnecting (${attempt})...`);
+    try { await openLink(); return; } catch (e) { await new Promise(r => setTimeout(r, 1500)); }
+  }
+  if (wantConnected) { wantConnected = false; say('Could not reconnect. Press Connect.'); }
+}
+
+function onDisconnected() {
+  cmdChar = null;
+  setConnected(false);
+  if (wantConnected) reconnect(); else say('');
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { say('This browser has no Web Bluetooth. Use Chrome on Android.'); return; }
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [UUID.service] }],
+      optionalServices: ['battery_service'],
+    });
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    wantConnected = true;
+    await openLink();
+  } catch (e) {
+    wantConnected = false;
+    setConnected(false);
+    say(e.name === 'NotFoundError' ? '' : 'Connect failed: ' + e.message);
+  }
+}
+
+function disconnect() {
+  wantConnected = false;
+  if (device && device.gatt.connected) device.gatt.disconnect();
+}
+
+async function send(op, kg) {
+  if (!cmdChar) return;
+  const buf = new DataView(new ArrayBuffer(kg === undefined ? 1 : 5));
+  buf.setUint8(0, op);
+  if (kg !== undefined) buf.setFloat32(1, kg, true);
+  try { await cmdChar.writeValueWithResponse(buf); }
+  catch (e) { say('Command failed: ' + e.message); }
+}
+
+async function requestWakeLock() {
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && device && device.gatt.connected) requestWakeLock();
+});
+
+$('btnConnect').onclick = () => (device && device.gatt.connected) ? disconnect() : connect();
+$('btnTare').onclick = () => send(CMD.tare);
+$('btnPeak').onclick = () => send(CMD.resetPeak);
+$('btnZero').onclick = () => {
+  if (confirm('Capture zero now? The hook must be empty. This replaces the stored zero.')) {
+    send(CMD.calZero); say('Zero captured.');
+  }
+};
+$('btnSpan').onclick = () => {
+  const kg = parseFloat($('calKg').value);
+  if (!(kg > 0)) { say('Enter the known weight in kg first.'); return; }
+  if (confirm(`Calibrate with ${kg} kg on the hook? This replaces the stored calibration.`)) {
+    send(CMD.calSpan, kg); say(`Calibrated with ${kg} kg.`);
+  }
+};
+setConnected(false);
+</script>
+</body>
+</html>
