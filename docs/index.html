@@ -70,6 +70,7 @@
   </div>
 
   <div class="row">
+    <button id="btnUnit">Units: kg</button>
     <button id="btnSleep" disabled>Turn scale off</button>
   </div>
 
@@ -101,6 +102,26 @@ const $ = id => document.getElementById(id);
 const actionButtons = ['btnTare', 'btnPeak', 'btnSleep', 'btnZero', 'btnSpan'].map($);
 let device = null, cmdChar = null, wantConnected = false, wakeLock = null;
 
+// The scale always works in kg. Units are a display choice made here.
+const LB_PER_KG = 2.20462262;
+let unit = 'kg', lastKg = null, lastPeakKg = null;
+try { if (localStorage.getItem('unit') === 'lb') unit = 'lb'; } catch (e) {}
+
+function fmt(kg) {
+  const dec = unit === 'lb' ? 1 : 2;
+  let v = unit === 'lb' ? kg * LB_PER_KG : kg;
+  if (Math.abs(v) < 0.5 / 10 ** dec) v = 0;  // avoid a flickering "-0.00"
+  return v.toFixed(dec);
+}
+
+function render() {
+  $('unit').textContent = unit;
+  $('btnUnit').textContent = 'Units: ' + unit;
+  $('calKg').placeholder = 'Known weight, ' + unit;
+  $('weight').textContent = lastKg === null ? '--.--' : fmt(lastKg);
+  $('peak').textContent = lastPeakKg === null ? '--' : fmt(lastPeakKg) + ' ' + unit;
+}
+
 function say(text) { $('msg').textContent = text; }
 
 function setConnected(on) {
@@ -109,14 +130,11 @@ function setConnected(on) {
   $('btnConnect').textContent = on ? 'Disconnect' : 'Connect';
   $('btnConnect').classList.toggle('primary', !on);
   actionButtons.forEach(b => b.disabled = !on);
-  if (!on) { $('weight').textContent = '--.--'; $('chips').innerHTML = ''; }
+  if (!on) { lastKg = null; $('chips').innerHTML = ''; render(); }
 }
 
-function showWeight(kg) {
-  // Avoid a flickering "-0.00".
-  const v = Math.abs(kg) < 0.005 ? 0 : kg;
-  $('weight').textContent = v.toFixed(2);
-}
+function showWeight(kg) { lastKg = kg; render(); }
+function showPeak(kg) { lastPeakKg = kg; render(); }
 
 function showStatus(flags) {
   const chips = [];
@@ -141,7 +159,7 @@ async function openLink() {
   const svc = await server.getPrimaryService(UUID.service);
   cmdChar = await svc.getCharacteristic(UUID.command);
   await subscribe(svc, UUID.weight, v => showWeight(v.getFloat32(0, true)));
-  await subscribe(svc, UUID.peak, v => $('peak').textContent = v.getFloat32(0, true).toFixed(2) + ' kg');
+  await subscribe(svc, UUID.peak, v => showPeak(v.getFloat32(0, true)));
   await subscribe(svc, UUID.status, v => showStatus(v.getUint8(0)));
   try {
     const bat = await server.getPrimaryService('battery_service');
@@ -220,11 +238,18 @@ $('btnZero').onclick = () => {
   }
 };
 $('btnSpan').onclick = () => {
-  const kg = parseFloat($('calKg').value);
-  if (!(kg > 0)) { say('Enter the known weight in kg first.'); return; }
-  if (confirm(`Calibrate with ${kg} kg on the hook? This replaces the stored calibration.`)) {
-    send(CMD.calSpan, kg); say(`Calibrated with ${kg} kg.`);
+  const val = parseFloat($('calKg').value);
+  if (!(val > 0)) { say(`Enter the known weight in ${unit} first.`); return; }
+  const kg = unit === 'lb' ? val / LB_PER_KG : val;
+  if (confirm(`Calibrate with ${val} ${unit} on the hook? This replaces the stored calibration.`)) {
+    send(CMD.calSpan, kg); say(`Calibrated with ${val} ${unit}.`);
   }
+};
+$('btnUnit').onclick = () => {
+  unit = unit === 'kg' ? 'lb' : 'kg';
+  try { localStorage.setItem('unit', unit); } catch (e) {}
+  $('calKg').value = '';  // a number typed in the old unit would be misread
+  render();
 };
 setConnected(false);
 </script>
