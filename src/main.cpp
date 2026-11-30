@@ -134,10 +134,18 @@ static void sleepNow(SleepReason why) {
   esp_deep_sleep_start();
 }
 
+// Test aid: `v <mV>` replaces the cutoff threshold (and puts the low-battery
+// warning 150 mV above it). Kept in RTC memory so it also applies to the boot
+// check after a button wake; a reset or power cycle clears it.
+RTC_DATA_ATTR static uint32_t rtcCutoffOverrideMv = 0;
+static uint32_t cutoffMv() { return rtcCutoffOverrideMv ? rtcCutoffOverrideMv : VBAT_CUTOFF_MV; }
+static uint32_t lowMv() { return rtcCutoffOverrideMv ? rtcCutoffOverrideMv + 150 : VBAT_LOW_MV; }
+
 static void checkBattery() {
   batteryMv = readBatteryMv();
-  if (batteryMv < VBAT_CUTOFF_MV) {
-    Serial.printf("battery %lu mV below cutoff, sleeping\n", (unsigned long)batteryMv);
+  if (batteryMv < cutoffMv()) {
+    Serial.printf("battery %lu mV below cutoff %lu mV, sleeping\n", (unsigned long)batteryMv,
+                  (unsigned long)cutoffMv());
     sleepNow(SLEEP_LOW_BATTERY);
   }
   if (chrBattery) {
@@ -320,7 +328,14 @@ static void handleSerialLine(char *line) {
       Serial.printf("auto-sleep after %lu s idle\n", (unsigned long)(autoSleepMs / 1000));
       break;
     }
-    default: Serial.println("commands: z | c <kg> | t | r | p | a <s>");
+    case 'v': {  // test aid: cutoff threshold in mV, 0 restores the real one
+      rtcCutoffOverrideMv = (uint32_t)atol(line + 1);
+      Serial.printf("cutoff %lu mV, low warning %lu mV%s\n", (unsigned long)cutoffMv(), (unsigned long)lowMv(),
+                    rtcCutoffOverrideMv ? " (TEST OVERRIDE, cleared by reset)" : "");
+      checkBattery();
+      break;
+    }
+    default: Serial.println("commands: z | c <kg> | t | r | p | b | a <s> | v <mV>");
   }
 }
 
@@ -403,7 +418,7 @@ static void publish(float raw) {
   uint8_t flags = 0;
   if (wn == STABLE_BLOCKS && hi - lo < STABLE_RANGE_KG) flags |= STATUS_STABLE;
   if (fabsf(grossKg) > OVERLOAD_KG) flags |= STATUS_OVERLOAD;
-  if (batteryMv < VBAT_LOW_MV) flags |= STATUS_LOW_BATTERY;
+  if (batteryMv < lowMv()) flags |= STATUS_LOW_BATTERY;
   if (calibrated) flags |= STATUS_CALIBRATED;
 
   bool connected = bleConnected();
@@ -488,7 +503,7 @@ void setup() {
   swallowPress = digitalRead(PIN_BUTTON) == LOW;
 
   Serial.println();
-  Serial.printf("CraneScale M8: sleep and wake (%s)\n",
+  Serial.printf("CraneScale M9: low-battery cutoff (%s)\n",
                 esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 ? "woken by button" : "cold start");
   checkBattery();  // before the radio starts; sleeps straight away on a flat cell
   Serial.printf("battery %lu mV\n", (unsigned long)batteryMv);
@@ -497,7 +512,8 @@ void setup() {
   printCal();
   setupBle();
   Serial.println("BLE: advertising as " BLE_DEVICE_NAME);
-  Serial.println("commands: z | c <kg> | t | r | p | a <s>");
+  if (rtcCutoffOverrideMv) Serial.printf("TEST OVERRIDE: cutoff %lu mV\n", (unsigned long)rtcCutoffOverrideMv);
+  Serial.println("commands: z | c <kg> | t | r | p | b | a <s> | v <mV>");
   touchActivity();
 }
 

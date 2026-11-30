@@ -39,4 +39,4 @@ Standard Battery Service (`0x180F`), Battery Level (`0x2A19`), percent.
 
 ## Serial commands
 
-115200 baud, newline-terminated: `z` capture zero, `c <kg>` capture span, `t` tare, `r` reset peak, `p` print calibration, `b` battery now and the last sleep record, `a <seconds>` set the auto-sleep timeout until reboot (test aid; default 30 minutes).
+115200 baud, newline-terminated: `z` capture zero, `c <kg>` capture span, `t` tare, `r` reset peak, `p` print calibration, `b` battery now and the last sleep record, `a <seconds>` set the auto-sleep timeout until reboot (test aid; default 30 minutes), `v <mV>` override the low-battery cutoff, with the warning 150 mV above it (test aid; survives deep sleep, cleared by a reset or `v 0`; real cutoff 3400 mV).
