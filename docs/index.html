@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <meta name="theme-color" content="#101418">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
 <title>Crane Scale</title>
 <style>
   :root { --bg:#101418; --panel:#1a2027; --line:#2c3540; --text:#eef2f5; --dim:#8b98a5;
@@ -252,6 +254,7 @@ $('btnUnit').onclick = () => {
   render();
 };
 setConnected(false);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>
