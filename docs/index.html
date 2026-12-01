@@ -175,13 +175,39 @@ async function openLink() {
 // not be awake yet) and after a dropped connection (range, sleep, reset).
 // A newer call, or the Connect button, cancels an older loop.
 let loopId = 0;
+
+// Chrome will not connect to a remembered device until it has seen it
+// advertise in this session. Resolves true once an advertisement arrives.
+async function waitForAdvert(dev, ms) {
+  const ac = new AbortController();
+  try {
+    const seen = new Promise(resolve => {
+      dev.addEventListener('advertisementreceived', () => resolve(true), { once: true, signal: ac.signal });
+      setTimeout(() => resolve(false), ms);
+    });
+    await dev.watchAdvertisements({ signal: ac.signal });
+    return await seen;
+  } finally {
+    ac.abort();
+  }
+}
+
 async function linkLoop(label, maxMs) {
   const my = ++loopId, t0 = Date.now();
+  let note = '';
   for (let attempt = 1; wantConnected && my === loopId && Date.now() - t0 < maxMs; attempt++) {
-    say(`${label} (${attempt})...`);
-    try { await openLink(); return; }
-    catch (e) {
+    say(`${label} (${attempt})... ${note}`);
+    try {
+      if (device.watchAdvertisements && !(await waitForAdvert(device, 8000))) {
+        note = '[not heard]';
+        continue;
+      }
       if (my !== loopId) return;
+      await openLink();
+      return;
+    } catch (e) {
+      if (my !== loopId) return;
+      note = `[${e.name}: ${e.message}]`.slice(0, 120);
       await new Promise(r => setTimeout(r, 1500));
     }
   }
@@ -215,7 +241,7 @@ async function autoConnect() {
   device = known.find(d => d.name === 'CraneScale') || known[0];
   hook(device);
   wantConnected = true;
-  linkLoop('Looking for the scale', 120000);
+  linkLoop(device.watchAdvertisements ? 'Looking for the scale' : 'Looking for the scale, no scan', 120000);
 }
 
 async function connect() {
