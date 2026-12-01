@@ -156,7 +156,6 @@ async function subscribe(service, uuid, handler) {
 }
 
 async function openLink() {
-  say('Connecting...');
   const server = await device.gatt.connect();
   const svc = await server.getPrimaryService(UUID.service);
   cmdChar = await svc.getCharacteristic(UUID.command);
@@ -172,30 +171,65 @@ async function openLink() {
   requestWakeLock();
 }
 
-async function reconnect() {
-  // The scale dropped out (range, sleep, reset). Keep trying while the user wants a link.
-  for (let attempt = 1; wantConnected && attempt <= 20; attempt++) {
-    say(`Connection lost. Reconnecting (${attempt})...`);
-    try { await openLink(); return; } catch (e) { await new Promise(r => setTimeout(r, 1500)); }
+// Keep trying to link to `device` for up to maxMs: at page open (the scale may
+// not be awake yet) and after a dropped connection (range, sleep, reset).
+// A newer call, or the Connect button, cancels an older loop.
+let loopId = 0;
+async function linkLoop(label, maxMs) {
+  const my = ++loopId, t0 = Date.now();
+  for (let attempt = 1; wantConnected && my === loopId && Date.now() - t0 < maxMs; attempt++) {
+    say(`${label} (${attempt})...`);
+    try { await openLink(); return; }
+    catch (e) {
+      if (my !== loopId) return;
+      await new Promise(r => setTimeout(r, 1500));
+    }
   }
-  if (wantConnected) { wantConnected = false; say('Could not reconnect. Press Connect.'); }
+  if (my === loopId && wantConnected) {
+    wantConnected = false;
+    say('Scale not found. Wake it, then press Connect.');
+  }
 }
 
 function onDisconnected() {
   cmdChar = null;
   setConnected(false);
-  if (wantConnected) reconnect(); else say('');
+  if (wantConnected) linkLoop('Connection lost. Reconnecting', 120000); else say('');
+}
+
+const hooked = new WeakSet();
+function hook(dev) {
+  if (hooked.has(dev)) return;
+  hooked.add(dev);
+  dev.addEventListener('gattserverdisconnected', onDisconnected);
+}
+
+// At page open: link to the scale Chrome remembers from an earlier Connect,
+// with no chooser. Falls back to the Connect button.
+async function autoConnect() {
+  if (!navigator.bluetooth) return;
+  if (!navigator.bluetooth.getDevices) { say('Auto-connect is not available in this Chrome. Press Connect.'); return; }
+  let known = [];
+  try { known = await navigator.bluetooth.getDevices(); } catch (e) {}
+  if (!known.length) { say('No remembered scale yet. Press Connect.'); return; }
+  device = known.find(d => d.name === 'CraneScale') || known[0];
+  hook(device);
+  wantConnected = true;
+  linkLoop('Looking for the scale', 120000);
 }
 
 async function connect() {
   if (!navigator.bluetooth) { say('This browser has no Web Bluetooth. Use Chrome on Android.'); return; }
+  loopId++;  // stop any automatic attempt
+  try { if (device && !device.gatt.connected) device.gatt.disconnect(); } catch (e) {}
   try {
     device = await navigator.bluetooth.requestDevice({
       filters: [{ services: [UUID.service] }],
       optionalServices: ['battery_service'],
     });
-    device.addEventListener('gattserverdisconnected', onDisconnected);
+    hook(device);
     wantConnected = true;
+    say('Connecting...');
     await openLink();
   } catch (e) {
     wantConnected = false;
@@ -206,6 +240,7 @@ async function connect() {
 
 function disconnect() {
   wantConnected = false;
+  loopId++;
   if (device && device.gatt.connected) device.gatt.disconnect();
 }
 
@@ -254,6 +289,7 @@ $('btnUnit').onclick = () => {
   render();
 };
 setConnected(false);
+autoConnect();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
